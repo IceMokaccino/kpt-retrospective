@@ -158,7 +158,24 @@ def test_ai_generation_cache_and_evidence(app,monkeypatch):
         def __exit__(self,*args): pass
         def generate_content(self,**kwargs):
             calls.append(kwargs)
-            return SimpleNamespace(text=json.dumps(dict(summary='꾸준히 공부했습니다.',strengths=[dict(text='공부를 실천함',reflection_ids=[1])],improvements=[],suggested_goals=[dict(content='3일 동안 30분 공부',reason='습관 유지',reflection_ids=[1])])))
+            reason = '공부 시작이 늦어진 기록을 바탕으로 시작 전에 할 일을 정하도록 제안'
+            suggestions = [
+                dict(content='시간 정하기!', first_step='시간   정하기', reason=reason, reflection_ids=[1]),
+                dict(content='시간 정하기', first_step='자리에 앉으면 오늘 풀 첫 문제를 펼쳐 두기', reason=reason, reflection_ids=[1]),
+                dict(content='공부 전날 첫 과제 하나 적기', first_step='오늘 저녁 메모장에 첫 과제를 적기', reason=reason, reflection_ids=[1]),
+            ]
+            study = dict(reflection_id=1, quote='공부 30분')
+            delayed = dict(reflection_id=1, quote='늦게 시작')
+            findings = [
+                dict(text='시작은 늦었지만 공부할 시간을 확보했습니다.', evidence=[study, delayed]),
+                dict(text='장소를 바꿔 공부 시간을 늘렸습니다.', evidence=[study, dict(reflection_id=1, quote='도서관에 갔다')]),
+                dict(text='공부 30분', evidence=[study]),
+            ]
+            result = dict(summary='시작 시점과 공부 시간을 나누어 점검할 수 있습니다.', strengths=findings,
+                          improvements=[], suggested_goals=suggestions,
+                          comparison=dict(text='지난번보다 공부 시간을 늘렸습니다.', evidence=[study, delayed]),
+                          follow_up='시작하는 데 가장 오래 걸린 일은 무엇이었나요?')
+            return SimpleNamespace(text=json.dumps(result))
     monkeypatch.setattr(genai,'Client',Client)
     monkeypatch.setenv('GEMINI_API_KEY','test-key')
     monkeypatch.setenv('GEMINI_MODEL','test-model')
@@ -166,6 +183,15 @@ def test_ai_generation_cache_and_evidence(app,monkeypatch):
     data=dict(start='2026-11-02',end='2026-11-02',kind='analysis')
     first=c.post('/api/ai',json=data,headers=h)
     assert first.status_code==200 and first.json['cached'] is False
+    analysis = first.json['item']['payload']
+    finding, = analysis['strengths']
+    assert finding['text'] == '시작은 늦었지만 공부할 시간을 확보했습니다.'
+    assert [source['quote'] for source in finding['evidence']] == ['공부 30분', '늦게 시작']
+    assert analysis.get('comparison') is None
+    assert analysis['follow_up'] == '시작하는 데 가장 오래 걸린 일은 무엇이었나요?'
+    goals = analysis['suggested_goals']
+    assert [g['content'] for g in goals] == ['자리에 앉으면 오늘 풀 첫 문제를 펼쳐 두기', '공부 전날 첫 과제 하나 적기']
+    assert [g['first_step'] for g in goals] == ['', '오늘 저녁 메모장에 첫 과제를 적기']
     second=c.post('/api/ai',json=data,headers=h)
     assert second.status_code==200 and second.json['cached'] is True and len(calls)==1
     assert c.get('/api/analyses').json['items'][0]['stale'] is False
@@ -187,10 +213,39 @@ def test_ai_generation_cache_and_evidence(app,monkeypatch):
     assert goal['suggestion_index'] == 0
     repeat = c.post('/api/goals',json=proposal | {'content':'다른 탭에서 저장'},headers=h).json
     assert repeat['already_saved'] and repeat['item'] == goal
-    assert c.post('/api/goals',json=proposal | {'suggestion_index':1},headers=h).status_code == 400
+    assert c.post('/api/goals',json=proposal | {'suggestion_index':2},headers=h).status_code == 400
     c.delete('/api/reflections/1',headers=h)
     assert c.get('/api/analyses').json['items'][0]['stale']
     assert [g['id'] for g in c.get('/api/goals').json['items']] == [goal['id']]
+
+
+def test_analysis_compares_independent_kpt_and_custom_records(app, monkeypatch):
+    import json
+    from unittest.mock import patch
+    from google import genai
+
+    client, headers = account(app, 'comparison')
+    earlier = record() | dict(problem='문제를 고르다 공부를 늦게 시작했다')
+    current = dict(kind='daily', start='2026-11-03', template_name='학습 일지', uses_kpt=False,
+                   extras=[dict(label='달라진 점', value='전날 고른 문제를 펴고 바로 시작했다')])
+    evidence = []
+    for data, quote in [(earlier, earlier['problem']), (current, current['extras'][0]['value'])]:
+        saved = client.post('/api/reflections', json=data, headers=headers).json['item']
+        evidence.append(dict(reflection_id=saved['id'], quote=quote))
+    comparison = dict(text='문제를 고르는 시점과 공부를 시작하는 시점이 달라졌습니다.', evidence=evidence)
+    result = dict(summary='공부 시작 전에 무엇을 준비했는지 비교할 수 있습니다.', strengths=[],
+                  improvements=[], comparison=comparison, suggested_goals=[], follow_up=None)
+
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-key')
+    monkeypatch.setenv('GEMINI_MODEL', 'test-model')
+    with patch.object(genai, 'Client') as provider:
+        provider.return_value.__enter__.return_value.models.generate_content.return_value.text = json.dumps(result)
+        request = dict(kind='analysis', unit='daily', start=current['start'], end=current['start'])
+        response = client.post('/api/ai', json=request, headers=headers)
+    assert response.status_code == 200
+    saved = response.json['item']['payload']['comparison']
+    assert saved['text'] == comparison['text']
+    assert saved['evidence'] == evidence
 
 
 def test_partial_week_identity_and_prior_analysis_cache(app,monkeypatch):
@@ -278,6 +333,43 @@ def test_template_snapshot_and_weekly_citation(app):
     assert c.put('/api/templates',json=dict(templates=[],defaults={}),headers=h).status_code==200
     old=next(r for r in c.get('/api/reflections').json['items'] if r['id']==source['id'])
     assert old['extras']==daily['extras'] and old['template_name']=='학습'
+
+
+@pytest.mark.parametrize('kind', ['analysis', 'questions'])
+def test_independent_template_answers_reach_ai(app, monkeypatch, kind):
+    import json
+    from unittest.mock import patch
+    from google import genai
+
+    client, headers = account(app, 'alice')
+    field = dict(id='location', label='집중한 장소', type='select', options=['집', '도서관'])
+    reflection = dict(kind='daily', start='2026-11-02', template_name='집중 일지', uses_kpt=False)
+    endpoint = '/api/reflections'
+    for invalid in ['', '학교']:
+        body = reflection | dict(extras=[field | dict(value=invalid)])
+        assert client.post(endpoint, json=body, headers=headers).status_code == 400
+    body = reflection | dict(extras=[field | dict(value='도서관')])
+    saved = client.post(endpoint, json=body, headers=headers).json['item']
+    assert saved['uses_kpt'] is False and saved['keep'] == ''
+    assert client.get(endpoint).json['items'][0]['extras'] == body['extras']
+
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-key')
+    monkeypatch.setenv('GEMINI_MODEL', 'test-model')
+    payload = dict(questions=[dict(text='장소가 도움이 되었나요?', reflection_ids=[saved['id']])]) if kind == 'questions' else dict(
+        summary='도서관에서 집중함', strengths=[], improvements=[], suggested_goals=[])
+    request = dict(kind=kind, start=body['start'], end=body['start'])
+    with patch.object(genai, 'Client') as provider:
+        generate = provider.return_value.__enter__.return_value.models.generate_content
+        generate.return_value.text = json.dumps(payload)
+        assert client.post('/api/ai', json=request, headers=headers).status_code == 200
+        prompt = generate.call_args.kwargs['contents']
+        row = json.loads(prompt.split('입력 데이터: ', 1)[1])['reflections'][0]
+        assert row['answers'] == [dict(label='집중한 장소', value='도서관')]
+        assert row['template_name'] == '집중 일지' and 'keep' not in row
+        assert client.post('/api/ai', json=request, headers=headers).json['cached']
+        changed = body | dict(extras=[field | dict(value='집')])
+        assert client.put(f"{endpoint}/{saved['id']}", json=changed, headers=headers).status_code == 200
+        assert client.get('/api/analyses').json['items'][0]['stale']
 
 
 def test_goal_days_effect_and_continuation(app):

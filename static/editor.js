@@ -1,5 +1,15 @@
 const kptLabels = {keep: 'Keep · 이어갈 점', problem: 'Problem · 개선할 점', attempt: 'Try · 시도할 점'};
 
+function reflectionAnswers(record) {
+    const standard = record.uses_kpt === false ? [] : Object.entries(kptLabels).map(
+        ([key,label]) => ({key,label,value:record[key]}));
+    return [...standard, ...(record.extras || [])].filter(field => field.value);
+}
+
+function reflectionPreview(record) {
+    return reflectionAnswers(record)[0]?.value || '';
+}
+
 function shiftDate(iso, days) {
     const date = new Date(iso + 'T00:00:00Z');
     date.setUTCDate(date.getUTCDate() + days);
@@ -60,15 +70,20 @@ function renderEditor(record = null, draftId = null) {
     let fields = entry.extras || [];
     let formValues = draft?.formValues || {};
     let citations = new Set(entry.citations || []);
-    const templateName = () => templateId === savedId ? (record || entry).template_name || '기본 KPT'
+    let snapshot = draft?.snapshot || record || (templateId === savedId ? entry : null);
+    if (draft && templateId && templateId !== savedId && (entry.uses_kpt === undefined ||
+        !library.templates.some(t => t.id === templateId))) {
+        snapshot = entry;
+        templateId = savedId;
+    }
+    const usesKpt = () => !templateId || (templateId === savedId && snapshot.uses_kpt !== false);
+    const templateName = () => templateId === savedId ? snapshot.template_name || '기본 KPT'
         : library.templates.find(t => t.id === templateId)?.name || '기본 KPT';
     // A draft keeps its field definitions if its library template was deleted or changed.
-    const originalFields = record?.extras || draft?.entry.extras || [];
-    if (draft && templateId && !library.templates.some(t => t.id === templateId)) templateId = savedId;
     const chooser = otherDrafts.length ? `<details class="card" ${draft ? '' : 'open'}>
         <summary>이어 쓸 초안 (${otherDrafts.length})</summary>${otherDrafts.map(({id,entry}) =>
         `<p><a class="text-action" href="#draft/${esc(id)}">${esc(entry.start)} · ${esc(kinds[entry.kind])} ·
-        ${esc((entry.keep || entry.problem || entry.attempt || '내용 입력 전').slice(0,55))}</a></p>`).join('')}</details>` : '';
+        ${esc((reflectionPreview(entry) || '내용 입력 전').slice(0,55))}</a></p>`).join('')}</details>` : '';
     $('#view').innerHTML = heading(record ? '회고 수정' : '회고 작성', '',
         draft && !record ? '<a class="text-action" href="#write">＋ 새 회고</a>' : '') + chooser +
         `<section class="card"><form id="reflection-form">
@@ -76,12 +91,12 @@ function renderEditor(record = null, draftId = null) {
             ([id, label]) => selectOption(id, label, kind)).join('')}</select></label>
         <label>대상 시작일<input type="date" name="start" value="${esc(entry.start || state.today)}" required></label>
         <label id="end-field">대상 종료일<input type="date" name="end" value="${esc(entry.end || state.today)}" required></label></div>
-        <label>회고 템플릿<select name="template">${record || templateId === savedId ?
-            selectOption(savedId, (entry.template_name || '기본 KPT') + ' · 저장 당시 양식', templateId) : ''}
+        <label>회고 템플릿<select name="template">${snapshot ?
+            selectOption(savedId, (snapshot.template_name || '기본 KPT') + ' · 저장 당시 양식', templateId) : ''}
             ${templateOptions(templateId)}</select></label>
         <div id="week-sources"></div><div id="questions-box"></div>
         <div class="kpt">${Object.entries(kptLabels).map(([key,label]) =>
-            `<label>${label}<textarea name="${key}" maxlength="5000">${esc(entry[key] || '')}</textarea></label>`).join('')}</div>
+            `<label>${label}<textarea name="${key}" maxlength="5000">${esc(draft?.kptValues?.[key] ?? entry[key] ?? '')}</textarea></label>`).join('')}</div>
         <div id="extra-inputs" class="stack"></div>
         <div class="row wrap"><span id="draft-status" role="status" class="muted"></span>
         <button type="button" class="small ghost" id="discard-draft" hidden>임시저장 취소</button></div>
@@ -99,12 +114,13 @@ function renderEditor(record = null, draftId = null) {
         if (!initial) formValues[templateId] = readExtras();
         templateId = id;
         fields = initial && (draft || record) ? entry.extras : formValues[id] ||
-            (id === savedId ? originalFields : library.templates.find(t => t.id === id)?.fields || state.user.settings.fields);
+            (id === savedId ? snapshot.extras : library.templates.find(t => t.id === id)?.fields || state.user.settings.fields);
+        form.querySelector('.kpt').hidden = !usesKpt();
         extras.innerHTML = fields.map(drawExtra).join('');
     }
     function data() {
         return {kind: inputs.kind.value, start: inputs.start.value, end: inputs.end.value,
-            keep: inputs.keep.value, problem: inputs.problem.value, attempt: inputs.attempt.value,
+            uses_kpt: usesKpt(), ...Object.fromEntries(Object.keys(kptLabels).map(key => [key, usesKpt() ? inputs[key].value : ''])),
             template_name: templateName(), extras: readExtras(), citations: [...citations]};
     }
     function stash() {
@@ -115,9 +131,11 @@ function renderEditor(record = null, draftId = null) {
                 id = crypto.randomUUID();
                 draftKey = newPrefix + id;
             }
-            const snapshot = JSON.stringify({entry: data(), templateId, formValues, savedAt:Date.now()});
-            localStorage.setItem(draftKey, snapshot);
-            lastSaved = snapshot;
+            const kptValues = Object.fromEntries(Object.keys(kptLabels).map(key => [key,inputs[key].value]));
+            const saved = JSON.stringify({entry: data(), templateId, formValues, kptValues,
+                snapshot: snapshot || undefined, savedAt:Date.now()});
+            localStorage.setItem(draftKey, saved);
+            lastSaved = saved;
             if (!record) history.replaceState(null,'','#draft/' + id);
             status.textContent = '이 브라우저에 임시저장됨';
             discard.hidden = false;
@@ -129,17 +147,26 @@ function renderEditor(record = null, draftId = null) {
         if (inputs.kind.value !== 'weekly' || !inputs.start.value) return;
         const list = state.records.filter(r => r.kind !== 'weekly' && r.id !== record?.id &&
             r.start <= inputs.end.value && r.end >= inputs.start.value).slice().reverse();
+        const targets = [
+            ...(usesKpt() ? Object.entries(kptLabels).map(([key,label]) => ({label,input:inputs[key]})) : []),
+            ...fields.flatMap((f,i) => f.type === 'select' ? [] : [{label:f.label,input:extras.querySelector(`[data-extra="${i}"]`)}])
+        ];
         box.innerHTML = `<details class="inset" ${list.length ? 'open' : ''}><summary>이번 주 일일·자유 회고 (${list.length})</summary>
+            ${targets.length ? `<label>인용할 위치<select id="quote-target"><option value="">일치하는 항목에 인용</option>${targets.map((t,i) =>
+                selectOption(String(i),t.label,'')).join('')}</select></label>` : ''}
             ${list.map(r => `<article class="record"><b>${r.start} · ${kinds[r.kind]}</b>
-            ${Object.entries(kptLabels).filter(([key]) => r[key]).map(([key,label]) =>
-                `<div class="quote-line"><p><small>${label}</small><br>${esc(r[key])}</p>
-                <button type="button" class="small ghost" data-quote="${r.id}" data-part="${key}">인용</button></div>`).join('')}</article>`
+            ${reflectionAnswers(r).map((f,i) =>
+                `<div class="quote-line"><p><small>${esc(f.label)}</small><br>${esc(f.value)}</p>
+                ${targets.length ? `<button type="button" class="small ghost" data-quote="${r.id}" data-part="${i}">인용</button>` : ''}</div>`).join('')}</article>`
             ).join('') || '<p class="muted">해당 주에 작성한 기록이 없습니다.</p>'}</details>`;
         box.querySelectorAll('[data-quote]').forEach(button => button.onclick = () => {
             const source = list.find(r => r.id === Number(button.dataset.quote));
-            const key = button.dataset.part;
-            const section = inputs[key];
-            const quote = source.start + ' · ' + source[key];
+            const answer = reflectionAnswers(source)[Number(button.dataset.part)];
+            const selected = $('#quote-target').value;
+            const target = selected === '' ? targets.find(t => t.label === answer.label) : targets[Number(selected)];
+            if (!target) { $('#quote-target').focus(); return notify('인용할 위치를 선택하세요.', true); }
+            const section = target.input;
+            const quote = source.start + ' · ' + answer.value;
             if (!section.value.split('\n\n').includes(quote)) {
                 const next = [section.value, quote].filter(Boolean).join('\n\n');
                 if (next.length > 5000) return notify('인용하면 항목의 5,000자 제한을 넘습니다.', true);
@@ -196,7 +223,7 @@ function renderEditor(record = null, draftId = null) {
     syncDates();
     drawQuestion(!record);
     if (draft) { status.textContent = '임시저장한 회고를 불러왔습니다.'; discard.hidden = false; }
-    inputs.template.onchange = () => { switchFields(inputs.template.value); stash(); };
+    inputs.template.onchange = () => { switchFields(inputs.template.value); weekSources(); stash(); };
     inputs.kind.onchange = () => {
         inputs.template.value = library.defaults[inputs.kind.value] || '';
         switchFields(inputs.template.value);

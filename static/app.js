@@ -7,7 +7,7 @@ function dates(kind='weekly',anchor=state.today,previous=false){let d=new Date(a
 const empty=(text,link='')=>`<div class="empty"><span>◌</span>${text}${link}</div>`;
 const heading=(title,sub,action='')=>`<div class="heading"><div><h1>${title}</h1><p class="muted">${sub}</p></div>${action}</div>`;
 function recordCard(record, preview) {
-    const excerpt = typeof preview === 'string' ? preview : (record.keep || record.problem || record.attempt).slice(0,100);
+    const excerpt = typeof preview === 'string' ? preview : reflectionPreview(record).slice(0,100);
     const period = '<time>' + esc(record.start) + '</time>' + (record.start === record.end
         ? '' : ' ~ <time>' + esc(record.end) + '</time>');
     return `<article class="record"><div class="row"><div><span class="badge green">${kinds[record.kind]}</span>
@@ -164,7 +164,7 @@ function renderAnalysis(day) {
         <p class="muted" id="analysis-period" aria-live="polite"></p><button>AI 분석하기</button></form></section>
         <h2>저장된 분석</h2>${saved.map(a => `<article class="card"><div class="row"><div>
             <span class="badge green">${analysisLabel(a)}</span>
-            ${a.stale && a.unit ? '<span class="badge orange">분석 자료 변경 · 재분석 가능</span>' : ''}
+            ${a.stale && a.unit ? '<span class="badge orange">새로 분석 가능</span>' : ''}
             <h3>${a.start} ~ ${a.end}</h3></div><button class="ghost small" data-analysis="${a.id}">결과 보기 ↗</button></div>
             <p>${esc(a.payload.summary)}</p></article>`).join('') || empty('아직 저장된 분석이 없습니다.')}`;
     const form = $('#analysis-form');
@@ -222,23 +222,34 @@ function sources(ids) {
         ? `<button class="ghost small" data-record="${id}">근거 회고 #${id}</button>`
         : '<span class="muted">삭제된 근거 회고</span>').join(' ');
 }
+function analysisFinding(item) {
+    if (!item.evidence?.length) return `<p>${esc(item.text)}</p>${sources(item.reflection_ids || [])}`;
+    return `<article class="record"><p><b>AI 해석</b> · ${esc(item.text)}</p>
+        <small class="muted">근거가 된 기록</small>${item.evidence.map(source =>
+            `<p>“${esc(source.quote)}” ${sources([source.reflection_id])}</p>`).join('')}</article>`;
+}
 function showAnalysis(analysis) {
     const {payload} = analysis;
-    const findings = [['strengths', '잘한 점'], ['improvements', '개선할 점']].map(([key, title]) =>
-        `<div class="analysis-part"><h3>${title}</h3>${(payload[key] || []).map(item =>
-            `<p>${esc(item.text)}</p>${sources(item.reflection_ids)}`).join('')}</div>`).join('');
+    const findings = [
+        ['기록 간 비교', payload.comparison ? [payload.comparison] : []],
+        ['잘한 점', payload.strengths || []],
+        ['개선할 점', payload.improvements || []],
+    ].filter(([,items]) => items.length).map(([title,items]) =>
+        `<section class="analysis-part"><h3>${title}</h3>${items.map(analysisFinding).join('')}</section>`).join('');
     const suggestions = (payload.suggested_goals || []).map((item, index) => {
         const saved = state.goals.find(goal => goal.source_id === analysis.id && goal.suggestion_index === index);
         const action = saved ? `<button class="small" data-goal="${saved.id}">저장한 목표 보기</button>` :
             `<button class="small" data-adopt="${index}">수정하고 목표로 저장</button>`;
         return `<div class="record"><b>${esc(item.content)}</b><p class="muted">${esc(item.reason)}</p>
+            ${item.first_step ? `<p><strong>첫 행동</strong> · ${esc(item.first_step)}</p>` : ''}
             ${sources(item.reflection_ids)}<p>${action}</p></div>`;
     }).join('');
     $('#modal-body').innerHTML = `<span class="badge green">${analysisLabel(analysis)}</span>
         <h2>${analysis.start} ~ ${analysis.end}</h2>
-        ${analysis.stale ? '<p class="badge orange">분석 자료가 바뀌었습니다. 아래 내용은 생성 당시의 결과입니다.</p>' : ''}
+        ${analysis.stale ? '<p class="badge orange">이전 분석입니다. 최신 기준으로 다시 분석할 수 있습니다.</p>' : ''}
         <p>${esc(payload.summary)}</p>${findings}<div class="analysis-part"><h3>다음에 시도할 목표</h3>
-        ${suggestions}</div>`;
+        ${suggestions || '<p class="muted">이번 기록에서 새로 제안할 목표를 찾지 못했습니다.</p>'}</div>
+        ${payload.follow_up ? `<section class="analysis-part"><h3>다음 회고에서 확인할 질문</h3><p>${esc(payload.follow_up)}</p></section>` : ''}`;
     if (!$('#modal').open) $('#modal').showModal();
     bindCards();
     document.querySelectorAll('[data-adopt]').forEach(button => {
@@ -250,13 +261,13 @@ function showRecord(r) {
     const dialog = $('#modal');
     const dayLabel = r.start === r.end ? '이 날짜 분석' : '시작일 분석 (' + r.start + ')';
     $('#modal-body').innerHTML = `<h2>${r.start}${r.start === r.end ? '' : ' ~ ' + r.end}</h2>
-        <div class="kpt">${[['keep','KEEP'],['problem','PROBLEM'],['attempt','TRY']].map(([key,label]) =>
-            `<div><b>${label}</b><p>${esc(r[key]) || '—'}</p></div>`).join('')}</div>
+        ${r.uses_kpt === false ? '' : `<div class="kpt">${Object.entries(kptLabels).map(([key,label]) =>
+            `<div><b>${label}</b><p>${esc(r[key]) || '—'}</p></div>`).join('')}</div>`}
         ${r.extras.map(x => `<p><b>${esc(x.label)}</b><br>${esc(x.value)}</p>`).join('')}
         ${r.template_name ? `<p class="muted">양식 · ${esc(r.template_name)}</p>` : ''}
         ${r.citations?.length ? `<p>인용한 회고 · ${sources(r.citations)}</p>` : ''}
         <div class="actions">${r.start <= state.today ? `<a id="analyze-record" class="primary-link" href="#analysis/daily/${r.start}">${dayLabel}</a>` : ''}
-        <button id="edit-record">수정</button><button id="try-goal" class="ghost">Try에서 목표 만들기</button>
+        <button id="edit-record">수정</button><button id="try-goal" class="ghost">${r.attempt ? '내 Try를 목표로 가져오기' : '이 회고에서 목표 만들기'}</button>
         <button class="danger" id="delete-record">삭제</button></div>`;
     bindCards();
     if (!dialog.open) dialog.showModal();

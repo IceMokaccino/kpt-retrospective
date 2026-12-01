@@ -42,9 +42,9 @@ function goalHistory(goal) {
     for (let item = first; item; item = children.get(item.id)) chain.push(item);
     const record = state.records.find(r => r.id === goal.reflection_id);
     const source = state.analyses.find(a => a.id === goal.source_id);
-    const sourceLink = record ? `<p>연결된 회고의 현재 Try · ${sources([record.id])}</p><p>${esc(record.attempt)}</p>` :
+    const sourceLink = record ? `<p>연결된 회고 · ${sources([record.id])}</p>${record.attempt ? `<p>Try · ${esc(record.attempt)}</p>` : ''}` :
         source ? `<p><button class="ghost small" data-analysis="${source.id}">목표를 제안한 AI 분석 보기</button></p>` : '';
-    return `<details class="inset"><summary>Try와 목표 이력 (${chain.length}개 기간)</summary>
+    return `<details class="inset"><summary>목표 이력 (${chain.length}개 기간)</summary>
         ${sourceLink}<ol>${chain.map(g => `<li><b>${g.start} ~ ${g.end}</b> · ${esc(g.content)}
             <p>${statuses[g.status]} · 실천 ${g.practice_days.length}일${g.effect ? ' · ' + effectLabels[g.effect] : ''}</p>
             ${g.note ? `<p>${esc(g.note)}</p>` : ''}</li>`).join('')}</ol></details>`;

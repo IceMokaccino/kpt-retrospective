@@ -1,5 +1,9 @@
 function templateLibrary() {
-    return state.user.settings.library || {templates: [], defaults: {}};
+    const library = state.user.settings.library || {templates: [], defaults: {}};
+    // Older named templates with zero extra fields consisted of the three KPT prompts.
+    return {...library, templates: library.templates.map(t => t.fields.length ? t : {...t,
+        fields: Object.entries(kptLabels).map(([id,label]) => ({id,label,type:'long',options:[]}))
+    })};
 }
 
 function selectOption(value, label, selected) {
@@ -36,10 +40,10 @@ function renderTemplates() {
                 `<label>${name}<select name="${key}">${templateOptions(library.defaults[key] || '')}</select></label>`
             ).join('')}</div><button>기본 양식 저장</button></form></section>
         <section class="card"><h2>내 템플릿</h2><div class="record row"><div><b>기본 KPT</b>
-        <p class="muted">${state.user.settings.fields.map(f => esc(f.label)).join(' · ') || 'Keep · Problem · Try'}</p>
+        <p class="muted">${['Keep','Problem','Try',...state.user.settings.fields.map(f => esc(f.label))].join(' · ')}</p>
         </div><button class="ghost small" id="edit-base-template">편집</button></div>
         ${library.templates.map(t => `<div class="record row"><div><b>${esc(t.name)}</b>
-            <p class="muted">${t.fields.map(f => esc(f.label)).join(' · ') || 'Keep · Problem · Try'}</p></div>
+            <p class="muted">${t.fields.map(f => esc(f.label)).join(' · ')}</p></div>
             <button class="ghost small" data-template="${esc(t.id)}">편집</button></div>`).join('')}</section>`;
     $('#template-defaults').onsubmit = event => {
         event.preventDefault();
@@ -61,12 +65,13 @@ function templateEditor(template, base = false) {
     $('#modal-body').innerHTML = `<h2>${base ? '기본 KPT 편집' : template ? '템플릿 편집' : '새 템플릿'}</h2>
         <form id="template-form">${base ? '' : `<label>이름<input name="name" maxlength="60" required
         placeholder="예: 일일 학습" value="${esc(template?.name || '')}"></label>`}
-        <div><b>추가 항목</b><div id="template-fields"></div>
+        <div><b>${base ? 'KPT 추가 항목' : '회고 항목'}</b><div id="template-fields"></div>
         <button class="ghost small" type="button" id="new-field">＋ 항목 추가</button></div>
         <div class="actions"><button>템플릿 저장</button>${template && !base ?
         '<button class="danger" type="button" id="remove-template">삭제</button>' : ''}</div></form>`;
     const container = $('#template-fields');
     (template?.fields || []).forEach(f => addField(f, container));
+    if (!template) addField({}, container);
     $('#new-field').onclick = () => {
         if (container.children.length < 10) addField({}, container);
         else notify('추가 항목은 최대 10개입니다.', true);
@@ -74,6 +79,7 @@ function templateEditor(template, base = false) {
     $('#template-form').onsubmit = event => {
         event.preventDefault();
         const fields = readFields(container);
+        if (!base && !fields.length) return notify('템플릿에 항목을 하나 이상 추가하세요.', true);
         const name = event.target.elements.name?.value;
         busy(event.submitter, async () => {
             if (base) {
