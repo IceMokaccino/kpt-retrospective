@@ -222,11 +222,14 @@ function sources(ids) {
         ? `<button class="ghost small" data-record="${id}">근거 회고 #${id}</button>`
         : '<span class="muted">삭제된 근거 회고</span>').join(' ');
 }
+function analysisEvidence(item) {
+    const content = item.evidence?.length ? item.evidence.map(source =>
+        `<p>“${esc(source.quote)}” ${sources([source.reflection_id])}</p>`).join('')
+        : sources(item.reflection_ids || []);
+    return content ? `<details><summary>근거 보기</summary>${content}</details>` : '';
+}
 function analysisFinding(item) {
-    if (!item.evidence?.length) return `<p>${esc(item.text)}</p>${sources(item.reflection_ids || [])}`;
-    return `<article class="record"><p><b>AI 해석</b> · ${esc(item.text)}</p>
-        <small class="muted">근거가 된 기록</small>${item.evidence.map(source =>
-            `<p>“${esc(source.quote)}” ${sources([source.reflection_id])}</p>`).join('')}</article>`;
+    return `<article class="record"><p>${esc(item.text)}</p>${analysisEvidence(item)}</article>`;
 }
 function showAnalysis(analysis) {
     const {payload} = analysis;
@@ -242,7 +245,7 @@ function showAnalysis(analysis) {
             `<button class="small" data-adopt="${index}">수정하고 목표로 저장</button>`;
         return `<div class="record"><b>${esc(item.content)}</b><p class="muted">${esc(item.reason)}</p>
             ${item.first_step ? `<p><strong>첫 행동</strong> · ${esc(item.first_step)}</p>` : ''}
-            ${sources(item.reflection_ids)}<p>${action}</p></div>`;
+            ${analysisEvidence(item)}<p>${action}</p></div>`;
     }).join('');
     $('#modal-body').innerHTML = `<span class="badge green">${analysisLabel(analysis)}</span>
         <h2>${analysis.start} ~ ${analysis.end}</h2>
