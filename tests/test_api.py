@@ -160,9 +160,9 @@ def test_ai_generation_cache_and_evidence(app,monkeypatch):
             calls.append(kwargs)
             reason = '공부 시작이 늦어진 기록을 바탕으로 시작 전에 할 일을 정하도록 제안'
             suggestions = [
-                dict(content='시간 정하기!', first_step='시간   정하기', reason=reason, reflection_ids=[1]),
-                dict(content='시간 정하기', first_step='자리에 앉으면 오늘 풀 첫 문제를 펼쳐 두기', reason=reason, reflection_ids=[1]),
-                dict(content='공부 전날 첫 과제 하나 적기', first_step='오늘 저녁 메모장에 첫 과제를 적기', reason=reason, reflection_ids=[1]),
+                dict(content='매일 저녁 공부할 시각 정해두기', first_step='달력 열기', repeats_try=True, reason=reason, reflection_ids=[1]),
+                dict(content='시간 정하기', first_step='자리에 앉으면 오늘 풀 첫 문제를 펼쳐 두기', repeats_try=False, reason=reason, reflection_ids=[1]),
+                dict(content='공부 전날 첫 과제 하나 적기', first_step='오늘 저녁 메모장에 첫 과제를 적기', repeats_try=False, reason=reason, reflection_ids=[1]),
             ]
             study = dict(reflection_id=1, quote='공부 30분')
             delayed = dict(reflection_id=1, quote='늦게 시작')
@@ -190,8 +190,8 @@ def test_ai_generation_cache_and_evidence(app,monkeypatch):
     assert analysis.get('comparison') is None
     assert analysis['follow_up'] == '시작하는 데 가장 오래 걸린 일은 무엇이었나요?'
     goals = analysis['suggested_goals']
-    assert [g['content'] for g in goals] == ['자리에 앉으면 오늘 풀 첫 문제를 펼쳐 두기', '공부 전날 첫 과제 하나 적기']
-    assert [g['first_step'] for g in goals] == ['', '오늘 저녁 메모장에 첫 과제를 적기']
+    assert [g['content'] for g in goals] == ['공부 전날 첫 과제 하나 적기']
+    assert goals[0]['first_step'] == '오늘 저녁 메모장에 첫 과제를 적기'
     second=c.post('/api/ai',json=data,headers=h)
     assert second.status_code==200 and second.json['cached'] is True and len(calls)==1
     assert c.get('/api/analyses').json['items'][0]['stale'] is False
@@ -291,6 +291,9 @@ def test_partial_week_identity_and_prior_analysis_cache(app,monkeypatch):
     clear_test_cooldown()
     updated=c.post('/api/ai',json=data | {'unit':'weekly'},headers=h).json
     assert not updated['cached'] and '이전 의견' in calls[-1]['contents']
+    import json
+    data_sent=json.loads(calls[-1]['contents'].split('입력 데이터: ',1)[1])
+    assert data_sent['previous_week_for_goals']['summary']=='이전 의견'
     monkeypatch.setattr(module,'today',lambda:date(2026,11,11))
     clear_test_cooldown()
     final=c.post('/api/ai',json=data | {'unit':'weekly','end':'2026-11-10'},headers=h).json['item']

@@ -102,6 +102,7 @@ class Finding(BaseModel):
     evidence: list[EvidenceQuote] = Field(min_length=1, max_length=3)
 
 class Suggestion(BaseModel):
+    repeats_try: bool = Field(description='목표나 첫 행동이 기존 Try와 같은 행동이면 true. 시점·횟수·표현만 바꿔도 같은 행동이다.')
     content: str = Field(min_length=1, max_length=500, description='회고 근거에서 도출한 새로운 실행 목표')
     first_step: str = Field(min_length=1, max_length=500, description='목표를 시작할 때 바로 할 수 있는 구체적인 첫 행동')
     reason: str = Field(max_length=1000)
@@ -171,20 +172,19 @@ def actionable_suggestions(candidates, context):
     seen = {normalized_text_key(part) for text in texts for part in [text, *text.splitlines()]}
     seen.add('')
     suggestions = []
+    current_ids = {row['id'] for row in context['reflections'] if row['end'] >= context['start']}
     for item in candidates:
-        if not item['reflection_ids']:
+        if item['repeats_try'] or not current_ids.intersection(item['reflection_ids']):
             continue
         content = item['content'].strip()
         step = item['first_step'].strip()
-        if normalized_text_key(content) in seen:
-            content = step
         if normalized_text_key(content) in seen:
             continue
         seen.add(normalized_text_key(content))
         if normalized_text_key(step) in seen:
             step = ''
         seen.add(normalized_text_key(step))
-        suggestions.append({**item, 'content': content, 'first_step': step})
+        suggestions.append(dict(content=content, first_step=step, reason=item['reason'], reflection_ids=item['reflection_ids']))
     return suggestions
 
 def serialize(row):
@@ -575,9 +575,20 @@ def create_app(config=None):
                    comparison_start=lower.isoformat() if kind=='analysis' else None,
                    previous_opinions=[{'start':x.start.isoformat(),'end':x.end.isoformat(),
                                        'opinion':x.payload} for x in previous])
+        if kind=='analysis':
+            week_start,week_end=previous_period('weekly',start,user().settings['week_start'])
+            last_week=db.session.scalar(select(AIResult).where(
+                AIResult.user_id==uid, AIResult.kind=='analysis',
+                AIResult.start>=week_start, AIResult.end<=week_end
+            ).order_by((AIResult.end-AIResult.start).desc(), AIResult.end.desc(), AIResult.id.desc()).limit(1))
+            raw['previous_week_for_goals']=None if not last_week else dict(
+                start=last_week.start.isoformat(), end=last_week.end.isoformat(),
+                summary=last_week.payload.get('summary'),
+                findings=[f['text'] for k in ('strengths','improvements') for f in last_week.payload.get(k,[])],
+                goals=[g['content'] for g in last_week.payload.get('suggested_goals',[])])
         material=json.dumps(raw,sort_keys=True,ensure_ascii=False)
         if kind=='analysis':
-            material='grounded-analysis-v1\n'+material
+            material='new-goal-actions-v2\n'+material
         stamp=hashlib.sha256(material.encode()).hexdigest()
         return raw,stamp
 
@@ -660,9 +671,11 @@ def create_app(config=None):
             '한 번 있었던 일을 습관이라 단정하거나 원인과 결과를 지어내지 마라. '
             '자료가 부족하면 어떤 점을 아직 알 수 없는지 summary에 쓰고, follow_up에 서로 다른 설명을 구분할 수 있는 질문 하나를 써라. '
             '목표를 추천하기 전에 어려웠던 상황, 효과 있었던 행동, 이전 목표의 실천 결과 중 회고에서 확인되는 단서를 찾아라. '
-            'Try는 사용자가 이미 생각한 방법이다. Try나 기존 목표를 복사하거나 어미만 바꾸지 마라. '
-            '먼저 Try와 다른 접근으로 장애물을 줄이거나 잘된 방법을 다시 적용할 작은 행동을 고안하라. '
-            'Try만 있는 기록이라면 의도를 유지하면서 원문에 없는 실행 방법이나 확인 방법을 제안하라. '
+            '목표를 만들 때 대상 기간의 성과·장애물과 previous_week_for_goals의 분석을 함께 보고, '
+            '이번 회고에서 확인되는 문제에 대해 기존 Try에 없는 다른 행동을 설계하라. 직전 주 분석이 null이면 이번 기록만 사용하라. '
+            'Try와 사용자 양식의 시도 계획은 제외 목록이다. 기존 행동을 세분화하거나 시간·횟수·장소만 바꾼 후보도 폐기하라. '
+            '예를 들어 Try가 일찍 자기이고 문제가 아침 준비 지연이면, 취침 시간 조정 대신 전날 가방을 준비하는 등 원인이 다른 접근을 검토하라. '
+            '채택 전에는 후보와 첫 행동을 기존 Try와 의미 단위로 대조하라. 새로운 대안을 뒷받침할 근거가 없으면 빈 목록을 반환하라. '
             'content에는 다음 기간에 할 행동과 완료 기준을, first_step에는 바로 시작할 수 있는 구체적인 첫 행동을 써라. '
             'reason에는 어느 기록에서 어떤 단서를 읽고 그 행동을 제안했는지 설명하고 reflection_ids에 해당 원본 ID를 넣어라. '
             '새로 제안한 행동과 사용자가 이미 한 일을 구분하고, 서로 다른 근거가 있을 때만 여러 목표를 제안하라. '
@@ -673,7 +686,7 @@ def create_app(config=None):
                 '독립 양식에 KPT 분류를 강요하거나 빠진 항목을 결점으로 보지 마라. '
                 '기록에 없는 사건이나 달성 여부를 추측하지 마라. 원본 회고와 사용자가 채택한 목표 상태가 사실의 근거다. '
                 '이전 AI 결과는 참고 의견이며 사실이나 채택된 목표가 아니다. 일일/주간 기록에 같은 사건이 있으면 중복 집계하지 마라. '
-                '대상 기간과 직전 기간을 비교하되 자료가 부족하면 명시하라. 질문은 핵심 문제와 실천 여부를 점검하고, 목표는 구체적으로 1~3개 제안하라. '
+                '대상 기간과 직전 기간을 비교하되 자료가 부족하면 명시하라. 질문은 핵심 문제와 실천 여부를 점검하고, 목표는 최대 3개 제안하라. '
                 '실천 일수와 사용자가 평가한 효과는 구분하고, 완료된 목표는 실천 여부를 되묻지 말고 효과를 물어라. '
                 'citations에 포함된 회고를 인용한 내용은 같은 사건이다. '
                 '모든 reflection_ids는 제공된 원본 ID만 사용하라. 대상 기간: '+str(start)+' ~ '+str(end)+
