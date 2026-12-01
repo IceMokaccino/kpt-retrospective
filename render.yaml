@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: moa-kpt
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: flask --app app:create_app db upgrade && waitress-serve --host=0.0.0.0 --port=$PORT --call app:create_app
+    healthCheckPath: /health
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: COOKIE_SECURE
+        value: "true"
